@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Käferbaum-Melder</title>
+<meta name="theme-color" content="#2f4a2a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Käferbaum">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --gruen:#2f4a2a; --hell:#f4f1ea; --text:#1d1d1b; --grau:#6b6b66; --rot:#c0392b; }
+  * { box-sizing:border-box; }
+  button, input, textarea { font-family:inherit; }
+  html,body { margin:0; height:100%; font-family:system-ui,-apple-system,sans-serif; color:var(--text); background:var(--hell); }
+  #map { position:absolute; inset:0; }
+  .bar { position:absolute; left:0; right:0; top:0; z-index:1000; display:flex; gap:8px; align-items:center;
+         padding:calc(env(safe-area-inset-top) + 8px) 10px 8px; background:rgba(47,74,42,.94); color:#fff; font-size:14px; }
+  .bar .titel { font-weight:600; flex:1; }
+  .pill { background:rgba(255,255,255,.18); border-radius:12px; padding:3px 9px; white-space:nowrap; }
+  .pill.off { background:#a35a00; }
+  .bar button { background:none; border:0; color:#fff; font-size:20px; padding:4px 6px; }
+  .fab { position:absolute; z-index:1000; left:50%; transform:translateX(-50%); bottom:calc(env(safe-area-inset-bottom) + 18px);
+         background:var(--rot); color:#fff; border:0; border-radius:32px; padding:16px 28px; font-size:19px; font-weight:700;
+         box-shadow:0 4px 14px rgba(0,0,0,.35); }
+  .seite { position:absolute; inset:0; z-index:2000; background:var(--hell); overflow:auto; display:none;
+           padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 90px); }
+  .seite.offen { display:block; }
+  h2 { margin:4px 0 12px; font-size:20px; }
+  label.feld { display:block; font-weight:600; margin:16px 0 6px; }
+  .gps { background:#fff; border-radius:10px; padding:10px 12px; font-size:15px; }
+  .gps b.gut { color:#1e7d32; } .gps b.mittel { color:#a35a00; } .gps b.schlecht { color:var(--rot); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chips label { background:#fff; border:2px solid #d6d2c8; border-radius:20px; padding:10px 14px; font-size:16px; }
+  .chips input { display:none; }
+  .chips label:has(input:checked) { border-color:var(--gruen); background:#e3ecdf; font-weight:600; }
+  input[type=number], textarea, input[type=text] { width:100%; font-size:17px; padding:10px; border-radius:8px; border:1px solid #c9c5bb; background:#fff; }
+  textarea { min-height:70px; }
+  .fotos { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .fotos img { width:84px; height:84px; object-fit:cover; border-radius:8px; }
+  .knopfleiste { position:fixed; left:0; right:0; bottom:0; display:flex; gap:10px; padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);
+                 background:var(--hell); border-top:1px solid #ddd8cc; }
+  .knopf { flex:1; font-size:17px; padding:14px; border-radius:10px; border:0; font-weight:600; }
+  .knopf.primaer { background:var(--gruen); color:#fff; } .knopf.sekundaer { background:#e2ded4; color:var(--text); }
+  .knopf:disabled { opacity:.45; }
+  .knopf.klein { flex:none; padding:8px 12px; font-size:15px; }
+  .statusknoepfe { display:flex; flex-direction:column; gap:8px; margin-top:10px; }
+  .verlauf { font-size:14px; color:var(--grau); margin:8px 0 0; padding-left:18px; }
+  .badge { display:inline-block; padding:3px 10px; border-radius:12px; color:#fff; font-weight:600; font-size:14px; }
+  .meta { color:var(--grau); font-size:14px; }
+  .legende { position:absolute; z-index:1000; right:8px; bottom:calc(env(safe-area-inset-bottom) + 90px); background:rgba(255,255,255,.92);
+             border-radius:8px; padding:6px 8px; font-size:12px; line-height:1.6; }
+  .legende span { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; vertical-align:-1px; }
+  .toast { position:absolute; z-index:3000; left:50%; transform:translateX(-50%); top:calc(env(safe-area-inset-top) + 60px);
+           background:#222; color:#fff; padding:10px 16px; border-radius:8px; font-size:15px; display:none; max-width:90%; }
+  .leaflet-bottom.leaflet-left { margin-bottom:calc(env(safe-area-inset-bottom) + 76px); }
+  .fab.aufgaben { left:auto; right:12px; transform:none; background:var(--gruen); padding:14px 16px; font-size:16px; }
+  .fab.aufgaben .zahl { display:inline-block; min-width:22px; margin-left:6px; padding:1px 6px; border-radius:11px; background:#fff; color:var(--gruen); }
+  body.arbeiter .fab#btnMelden { left:12px; transform:none; padding:14px 16px; font-size:16px; }
+  .aufgabe { display:flex; gap:12px; align-items:center; background:#fff; border-radius:10px; padding:12px; margin-bottom:8px; }
+  .aufgabe .punkt { width:14px; height:14px; border-radius:50%; flex:none; }
+  .aufgabe .txt { flex:1; min-width:0; }
+  .aufgabe .txt b { display:block; }
+  .aufgabe .dist { font-weight:600; white-space:nowrap; }
+  .filter { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .filter button { border:2px solid #d6d2c8; background:#fff; border-radius:16px; padding:6px 12px; font-size:14px; }
+  .filter button.an { border-color:var(--gruen); background:#e3ecdf; font-weight:600; }
+  select { width:100%; font-size:17px; padding:10px; border-radius:8px; border:1px solid #c9c5bb; background:#fff; }
+  .hinweis { background:#fff4e0; border-radius:8px; padding:10px 12px; font-size:14px; margin-top:10px; }
+  .menu a, .menu button { display:block; width:100%; text-align:left; background:#fff; border:0; border-radius:10px; padding:14px; margin-bottom:8px; font-size:16px; color:var(--text); text-decoration:none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="bar">
+  <span class="titel">🪲 Käferbaum</span>
+  <span id="netz" class="pill">…</span>
+  <span id="warte" class="pill" hidden></span>
+  <button id="btnSync" title="Synchronisieren">⟳</button>
+  <button id="btnMenu" title="Menü">☰</button>
+</div>
+
+<div class="legende" id="legende"></div>
+<button class="fab" id="btnMelden">Käferbaum melden</button>
+<button class="fab aufgaben" id="btnAufgaben">Aufgaben<span class="zahl" id="aufgabenZahl">0</span></button>
+<div class="toast" id="toast"></div>
+
+<!-- Erfassung -->
+<section class="seite" id="seiteMelden">
+  <h2>Neuer Käferbaum</h2>
+  <label class="feld">Position</label>
+  <div class="gps" id="gpsInfo">Suche GPS …</div>
+  <div class="meta" style="margin-top:6px">Unter Kronendach ein paar Sekunden stehen bleiben – die beste Messung wird übernommen.</div>
+
+  <label class="feld">Befallsmerkmal</label>
+  <div class="chips" id="merkmale">
+    <label><input type="checkbox" value="Bohrmehl">Bohrmehl</label>
+    <label><input type="checkbox" value="Harzfluss">Harzfluss</label>
+    <label><input type="checkbox" value="Kronenverfärbung">Kronenverfärbung</label>
+    <label><input type="checkbox" value="Rinde ab">Rinde ab</label>
+  </div>
+
+  <label class="feld">Foto</label>
+  <input type="file" id="foto" accept="image/*" capture="environment">
+  <div class="fotos" id="fotoVorschau"></div>
+
+  <label class="feld">Anzahl Bäume (Nest)</label>
+  <input type="number" id="anzahl" min="1" value="1" inputmode="numeric">
+
+  <label class="feld">Notiz (optional)</label>
+  <textarea id="notiz" placeholder="z. B. Abt. 3, Hangkante, 3 Fichten"></textarea>
+
+  <div class="knopfleiste">
+    <button class="knopf sekundaer" id="btnAbbrechen">Abbrechen</button>
+    <button class="knopf primaer" id="btnSpeichern" disabled>Speichern</button>
+  </div>
+</section>
+
+<!-- Detail -->
+<section class="seite" id="seiteDetail">
+  <div id="detailInhalt"></div>
+  <div class="knopfleiste"><button class="knopf sekundaer" id="btnDetailZu">Zurück zur Karte</button></div>
+</section>
+
+<!-- Aufgabenliste -->
+<section class="seite" id="seiteAufgaben">
+  <h2 id="aufgabenTitel">Aufgaben</h2>
+  <div class="filter" id="aufgabenFilter"></div>
+  <div id="aufgabenListe"></div>
+  <div class="knopfleiste"><button class="knopf sekundaer" id="btnAufgabenZu">Zurück zur Karte</button></div>
+</section>
+
+<!-- Menü -->
+<section class="seite menu" id="seiteMenu">
+  <h2>Menü</h2>
+  <button id="btnOffline">📥 Aktuellen Kartenausschnitt offline speichern</button>
+  <button id="btnErledigt">👁 Erledigte ein-/ausblenden</button>
+  <button id="btnToken">🔑 Token ändern</button>
+  <button id="btnVerwerfen" hidden>🗑 Abgelehnte Einträge verwerfen</button>
+  <div class="meta" id="menuInfo" style="margin:10px 4px"></div>
+  <div class="meta" style="margin:10px 4px">Karte: © GeoBasis-DE / BKG (basemap.de), CC BY 4.0 · Luftbild: © Bayerische Vermessungsverwaltung, CC BY 4.0</div>
+  <div class="knopfleiste"><button class="knopf sekundaer" id="btnMenuZu">Schließen</button></div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
