@@ -1,11 +1,12 @@
-/* Käferbaum-Melder Gut Haushof – App (PWA), Version 2
+/* Käferbaum-Melder Gut Haushof – App (PWA), Version 3 (Fotos aus Galerie/Kamera, Bäume auf der Karte setzen)
+   Basis: Version 2
    Rollen: admin (Besitzer) sieht alles und weist zu; arbeiter sieht seine zugewiesenen Bäume und hakt sie ab. */
 'use strict';
 
 /* ================= Einstellungen ================= */
 const CONFIG = {
   // URL der Apps-Script-Web-App (endet auf /exec) – nach der Bereitstellung hier eintragen:
-  API_URL: 'https://script.google.com/macros/s/AKfycbxJ6VvwO2Xpw2j1zW5PxoapElb72Go78LJfHPxVaZN3DLe8WC7FJBtaff97VDCxC-kAtg/exec',
+  API_URL: 'HIER_WEB_APP_URL_EINTRAGEN',
   // Startansicht der Karte (Raum Bogen) – nach dem ersten Öffnen merkt sich die App die letzte Ansicht.
   START: [48.91, 12.69],
   START_ZOOM: 14,
@@ -172,6 +173,7 @@ async function mergeServer(items) {
     if (op.action === 'create' && lokalMap[id]) map[id] = lokalMap[id];
     if (op.action === 'status' && map[id]) applyStatus(map[id], op.data);
     if (op.action === 'assign' && map[id]) applyAssign(map[id], op.data);
+    if (op.action === 'fotos' && map[id]) applyFotos(map[id], op.data);
   }
   await idb.replaceAll('meldungen', Object.values(map));
 }
@@ -181,6 +183,13 @@ function applyStatus(m, d) {
   if (!m.verlauf.some(v => v.opId === d.opId))
     m.verlauf.push({ opId: d.opId, status: d.status, datum: d.datum, von: meinName(), notiz: d.notiz, fotoLokal: d.fotos });
   if (!m.statusDatum || d.datum >= m.statusDatum) { m.status = d.status; m.statusDatum = d.datum; m.statusVon = meinName(); }
+  m.pending = true;
+}
+
+function applyFotos(m, d) {
+  m.verlauf = m.verlauf || [];
+  if (!m.verlauf.some(v => v.opId === d.opId))
+    m.verlauf.push({ opId: d.opId, status: 'foto', datum: d.datum, von: meinName(), notiz: d.notiz, fotoLokal: d.fotos });
   m.pending = true;
 }
 
@@ -202,6 +211,7 @@ function erlaubteStatus(m) {
   if (m.status === 'zu_pruefen' || m.status === 'gemeldet') out.push('verworfen');
   return out;
 }
+const darfFotos = m => istAdmin() || m.zugewiesen === meinName() || m.von === meinName();
 const istMeineAufgabe = m => m.zugewiesen === meinName() && !ERLEDIGT.includes(m.status);
 
 /* ================= Karte ================= */
@@ -296,64 +306,122 @@ function verkleinern(file, max, q) {
   });
 }
 
-// Hängt an ein <input type=file> eine Foto-Liste (max. 3) mit Vorschau.
-function fotoSammler(input, vorschau) {
+const MAX_FOTOS = 5;
+
+// Foto-Feld wie bei der To-do-Liste: Knöpfe "Kamera" und "Galerie" (mehrere auf einmal), Vorschau mit ✕ zum Entfernen.
+// Gibt ein Array zurück, das sich beim Hinzufügen/Entfernen mitändert.
+function fotoSammler(container) {
   const fotos = [];
-  input.onchange = async e => {
-    const f = e.target.files[0];
-    if (!f) return;
-    if (fotos.length >= 3) { toast('Maximal 3 Fotos'); return; }
-    try {
-      const url = await verkleinern(f, 1600, 0.72);
-      fotos.push(url);
-      vorschau.insertAdjacentHTML('beforeend', `<img src="${url}">`);
-    } catch (err) { toast('Foto konnte nicht gelesen werden'); }
-    e.target.value = '';
+  container.innerHTML = `
+    <div class="fotoknoepfe">
+      <label class="knopf sekundaer klein">📷 Kamera<input type="file" accept="image/*" capture="environment" hidden></label>
+      <label class="knopf sekundaer klein">🖼 Galerie<input type="file" accept="image/*" multiple hidden></label>
+    </div>
+    <div class="fotos"></div>`;
+  const vorschau = container.querySelector('.fotos');
+  const neuZeichnen = () => {
+    vorschau.innerHTML = fotos.map((u, i) => `<span class="fotobox"><img src="${u}"><button type="button" data-i="${i}" aria-label="Foto entfernen">✕</button></span>`).join('');
+    vorschau.querySelectorAll('button').forEach(b => b.onclick = () => { fotos.splice(+b.dataset.i, 1); neuZeichnen(); });
   };
+  container.querySelectorAll('input').forEach(input => input.onchange = async e => {
+    const dateien = [...e.target.files];
+    e.target.value = '';
+    for (const f of dateien) {
+      if (fotos.length >= MAX_FOTOS) { toast('Maximal ' + MAX_FOTOS + ' Fotos'); break; }
+      try { fotos.push(await verkleinern(f, 1600, 0.72)); }
+      catch (err) { toast('Ein Foto konnte nicht gelesen werden'); }
+    }
+    neuZeichnen();
+  });
   return fotos;
 }
 
 /* ================= Erfassung ================= */
 let erfassung = null;
 
-$('btnMelden').onclick = () => {
-  $('fotoVorschau').innerHTML = '';
+function erfassungStarten(kartenPos) {
   erfassung = {
-    beste: null, fotos: fotoSammler($('foto'), $('fotoVorschau')),
+    beste: null, manuell: null, fotos: fotoSammler($('fotoFeld')),
     neuePos(p) {
+      if (this.manuell) return; // auf der Karte gesetzt → GPS ignorieren
       if (!this.beste || p.coords.accuracy < this.beste.coords.accuracy) this.beste = p;
       const a = Math.round(this.beste.coords.accuracy);
       const kl = a <= 10 ? 'gut' : a <= 25 ? 'mittel' : 'schlecht';
-      $('gpsInfo').innerHTML = `Genauigkeit <b class="${kl}">± ${a} m</b> · ${this.beste.coords.latitude.toFixed(6)}, ${this.beste.coords.longitude.toFixed(6)}`;
+      $('gpsInfo').innerHTML = `📍 Mein Standort · Genauigkeit <b class="${kl}">± ${a} m</b><br><span class="meta">${this.beste.coords.latitude.toFixed(6)}, ${this.beste.coords.longitude.toFixed(6)}</span>`;
       $('btnSpeichern').disabled = false;
+    },
+    setzeManuell(ll) {
+      this.manuell = ll;
+      $('gpsInfo').innerHTML = `🗺 Auf der Karte gesetzt<br><span class="meta">${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)}</span>`;
+      $('btnSpeichern').disabled = false;
+      $('btnGps').hidden = false;
     },
   };
   document.querySelectorAll('#merkmale input').forEach(i => i.checked = false);
-  $('anzahl').value = 1; $('notiz').value = ''; $('foto').value = '';
-  $('btnSpeichern').disabled = true; $('gpsInfo').textContent = 'Suche GPS …';
-  if (letztePos && Date.now() - letztePos.timestamp < 15000) erfassung.neuePos(letztePos);
+  $('anzahl').value = 1; $('notiz').value = '';
+  $('btnSpeichern').disabled = true; $('btnGps').hidden = true;
+  $('gpsInfo').textContent = 'Suche GPS … (oder Position auf der Karte wählen)';
+  if (kartenPos) erfassung.setzeManuell(kartenPos);
+  else if (letztePos && Date.now() - letztePos.timestamp < 15000) erfassung.neuePos(letztePos);
   oeffneSeite('seiteMelden');
+}
+
+$('btnMelden').onclick = () => erfassungStarten(null);
+$('btnAbbrechen').onclick = () => { erfassung = null; schliesseSeiten(); };
+
+// Zurück auf GPS, falls man es sich anders überlegt
+$('btnGps').onclick = () => {
+  if (!erfassung) return;
+  erfassung.manuell = null; erfassung.beste = null; $('btnGps').hidden = true;
+  $('btnSpeichern').disabled = true; $('gpsInfo').textContent = 'Suche GPS …';
+  if (letztePos) erfassung.neuePos(letztePos);
 };
 
-$('btnAbbrechen').onclick = () => { erfassung = null; schliesseSeiten(); };
+/* ---- Position auf der Karte wählen (Fadenkreuz) ---- */
+$('btnKarteWaehlen').onclick = () => {
+  if (!erfassung) return;
+  if (erfassung.manuell) map.setView(erfassung.manuell, Math.max(map.getZoom(), 17));
+  else if (erfassung.beste) map.setView([erfassung.beste.coords.latitude, erfassung.beste.coords.longitude], Math.max(map.getZoom(), 17));
+  schliesseSeiten();
+  document.body.classList.add('waehlen');
+};
+function waehlenEnde(uebernehmen) {
+  document.body.classList.remove('waehlen');
+  if (uebernehmen && erfassung) erfassung.setzeManuell(map.getCenter());
+  oeffneSeite('seiteMelden');
+}
+$('btnHierSetzen').onclick = () => waehlenEnde(true);
+$('btnWaehlenAbbrechen').onclick = () => waehlenEnde(false);
+// Im Wählmodus: Tippen auf die Karte schiebt das Fadenkreuz dorthin
+map.on('click', e => { if (document.body.classList.contains('waehlen')) map.panTo(e.latlng); });
+
+// Langes Drücken (Handy) bzw. Rechtsklick (PC) auf die Karte → direkt an dieser Stelle melden
+map.on('contextmenu', e => {
+  if (document.body.classList.contains('waehlen') || document.querySelector('.seite.offen')) return;
+  if (navigator.vibrate) navigator.vibrate(30);
+  erfassungStarten(e.latlng);
+});
 
 $('btnSpeichern').onclick = async () => {
   const e = erfassung;
-  if (!e || !e.beste) return;
+  if (!e || (!e.beste && !e.manuell)) return;
   const merkmale = [...document.querySelectorAll('#merkmale input:checked')].map(i => i.value);
   if (!merkmale.length && !confirm('Kein Befallsmerkmal gewählt – trotzdem speichern?')) return;
   const jetzt = new Date().toISOString();
+  const lat = e.manuell ? e.manuell.lat : e.beste.coords.latitude;
+  const lon = e.manuell ? e.manuell.lng : e.beste.coords.longitude;
+  const genauigkeit = e.manuell ? null : e.beste.coords.accuracy;
+  const quelle = e.manuell ? 'Karte' : 'Handy';
   const data = {
-    id: uuid(), erstellt: jetzt,
-    lat: e.beste.coords.latitude, lon: e.beste.coords.longitude, genauigkeit: e.beste.coords.accuracy,
+    id: uuid(), erstellt: jetzt, lat, lon, genauigkeit, quelle,
     merkmale, anzahl: Math.max(1, parseInt($('anzahl').value, 10) || 1), notiz: $('notiz').value.trim(),
-    fotos: e.fotos,
+    fotos: e.fotos.slice(),
   };
   await idb.put('outbox', { opKey: opKey(), action: 'create', data });
   await idb.put('meldungen', {
-    id: data.id, erstellt: jetzt, von: meinName(), lat: data.lat, lon: data.lon,
-    genauigkeit: Math.round(data.genauigkeit), merkmale, anzahl: data.anzahl, notiz: data.notiz,
-    fotoIds: [], fotoLokal: e.fotos, quelle: 'Handy', status: 'gemeldet', statusDatum: jetzt, zugewiesen: '',
+    id: data.id, erstellt: jetzt, von: meinName(), lat, lon,
+    genauigkeit: genauigkeit == null ? '' : Math.round(genauigkeit), merkmale, anzahl: data.anzahl, notiz: data.notiz,
+    fotoIds: [], fotoLokal: data.fotos, quelle, status: 'gemeldet', statusDatum: jetzt, zugewiesen: '',
     verlauf: [{ status: 'gemeldet', datum: jetzt, von: meinName() }], pending: true,
   });
   erfassung = null;
@@ -380,7 +448,8 @@ function entfernungText(m, kurz) {
 }
 
 function verlaufZeile(v) {
-  const was = v.status === 'zugewiesen' ? `Zugewiesen an ${esc(v.notiz)}` : esc((STATUS[v.status] || {}).label || v.status);
+  const was = v.status === 'zugewiesen' ? `Zugewiesen an ${esc(v.notiz)}`
+    : v.status === 'foto' ? 'Fotos hinzugefügt' : esc((STATUS[v.status] || {}).label || v.status);
   const notiz = v.status !== 'zugewiesen' && v.notiz ? ` – „${esc(v.notiz)}“` : '';
   const fotos = (v.fotoLokal && v.fotoLokal.length ? v.fotoLokal : (v.fotoIds || []).map(thumb));
   return `<li>${fmtDatum(v.datum)} · ${was} · ${esc(v.von)}${notiz}`
@@ -413,7 +482,7 @@ async function detail(id) {
     ${m.zugewiesen ? `<p><b>Zugewiesen an:</b> ${esc(m.zugewiesen)}${m.zugewiesenAm ? ' <span class="meta">seit ' + fmtDatum(m.zugewiesenAm) + '</span>' : ''}</p>` : ''}
     <p><b>Merkmale:</b> ${esc((m.merkmale || []).join(', ') || '–')}</p>
     ${m.notiz ? `<p><b>Notiz:</b> ${esc(m.notiz)}</p>` : ''}
-    <p class="meta">Gemeldet ${fmtDatum(m.erstellt)} von ${esc(m.von)} · Quelle ${esc(m.quelle || 'Handy')}${m.genauigkeit ? ' · GPS ± ' + esc(m.genauigkeit) + ' m' : ''}</p>
+    <p class="meta">Gemeldet ${fmtDatum(m.erstellt)} von ${esc(m.von)} · ${m.quelle === 'Karte' ? 'auf der Karte gesetzt' : 'Quelle ' + esc(m.quelle || 'Handy')}${m.genauigkeit ? ' · GPS ± ' + esc(m.genauigkeit) + ' m' : ''}</p>
     <div class="fotos">${fotos.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" loading="lazy"></a>`).join('')}</div>
     ${hinweis}
 
@@ -428,12 +497,18 @@ async function detail(id) {
     ${erlaubt.length ? `
       <label class="feld">${istAdmin() ? 'Status ändern' : 'Erledigt melden'}</label>
       <textarea id="rueckNotiz" placeholder="Notiz (optional), z. B. 2,5 fm, Polter am Weg"></textarea>
-      <input type="file" id="rueckFoto" accept="image/*" capture="environment" style="margin-top:8px">
-      <div class="fotos" id="rueckVorschau"></div>
+      <div id="rueckFotoFeld" style="margin-top:8px"></div>
       <div class="statusknoepfe">
         ${naechster ? `<button class="knopf primaer" data-status="${naechster}">→ ${STATUS[naechster].label}</button>` : ''}
         ${andere.map(k => `<button class="knopf sekundaer klein" data-status="${k}">${STATUS[k].label}</button>`).join('')}
       </div>` : ''}
+
+    ${darfFotos(m) ? `
+      <label class="feld">Fotos hinzufügen</label>
+      <div class="meta" style="margin-bottom:6px">Ohne den Status zu ändern, z. B. weitere Ansicht oder Nachkontrolle.</div>
+      <div id="zusatzFotoFeld"></div>
+      <textarea id="zusatzNotiz" placeholder="Bemerkung zu den Fotos (optional)" style="margin-top:8px"></textarea>
+      <button class="knopf primaer" id="btnFotosSpeichern" style="width:100%;margin-top:8px" disabled>Fotos speichern</button>` : ''}
 
     <label class="feld">Verlauf</label>
     <ul class="verlauf">${(m.verlauf || []).map(verlaufZeile).join('')}</ul>
@@ -441,11 +516,18 @@ async function detail(id) {
     · <span class="meta">${m.lat.toFixed(6)}, ${m.lon.toFixed(6)}</span></p>`;
 
   if (erlaubt.length) {
-    const rueckFotos = fotoSammler($('rueckFoto'), $('rueckVorschau'));
+    const rueckFotos = fotoSammler($('rueckFotoFeld'));
     $('detailInhalt').querySelectorAll('[data-status]').forEach(b => b.onclick = () =>
       statusSetzen(m.id, b.dataset.status, $('rueckNotiz').value.trim(), rueckFotos));
   }
   if (istAdmin()) $('zuweisen').onchange = e => zuweisen(m.id, e.target.value);
+  if (darfFotos(m)) {
+    const zusatz = fotoSammler($('zusatzFotoFeld'));
+    // Speichern-Knopf erst aktiv, wenn Fotos gewählt sind
+    new MutationObserver(() => $('btnFotosSpeichern').disabled = !zusatz.length)
+      .observe($('zusatzFotoFeld'), { childList: true, subtree: true });
+    $('btnFotosSpeichern').onclick = () => fotosHinzufuegen(m.id, zusatz.slice(), $('zusatzNotiz').value.trim());
+  }
   oeffneSeite('seiteDetail');
 }
 
@@ -460,6 +542,20 @@ async function statusSetzen(id, status, notiz, fotos) {
   await zeichnen();
   if (!istAdmin() && ERLEDIGT.includes(status)) { schliesseSeiten(); oeffneAufgaben(); }
   else detail(id);
+  sync();
+}
+
+async function fotosHinzufuegen(id, fotos, notiz) {
+  if (!fotos.length) return;
+  const m = await idb.get('meldungen', id);
+  if (!m) return;
+  const data = { opId: uuid(), id, fotos, notiz, datum: new Date().toISOString() };
+  await idb.put('outbox', { opKey: opKey(), action: 'fotos', data });
+  applyFotos(m, data);
+  await idb.put('meldungen', m);
+  toast(fotos.length + ' Foto(s) gespeichert ✔');
+  await zeichnen();
+  detail(id);
   sync();
 }
 

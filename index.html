@@ -70,6 +70,22 @@
   .filter button.an { border-color:var(--gruen); background:#e3ecdf; font-weight:600; }
   select { width:100%; font-size:17px; padding:10px; border-radius:8px; border:1px solid #c9c5bb; background:#fff; }
   .hinweis { background:#fff4e0; border-radius:8px; padding:10px 12px; font-size:14px; margin-top:10px; }
+  .fotoknoepfe { display:flex; gap:8px; flex-wrap:wrap; }
+  .fotoknoepfe .knopf { cursor:pointer; }
+  .fotobox { position:relative; display:inline-block; }
+  .fotobox button { position:absolute; top:-6px; right:-6px; width:26px; height:26px; border-radius:50%; border:0;
+                    background:#1d1d1b; color:#fff; font-size:14px; line-height:26px; padding:0; }
+  #fadenkreuz, #waehlenLeiste { display:none; }
+  body.waehlen #fadenkreuz { display:block; position:absolute; z-index:1500; left:50%; top:50%; width:44px; height:44px;
+                    margin:-22px 0 0 -22px; pointer-events:none; border:3px solid #c0392b; border-radius:50%;
+                    box-shadow:0 0 0 2px #fff, inset 0 0 0 2px #fff; }
+  body.waehlen #fadenkreuz::before, body.waehlen #fadenkreuz::after { content:''; position:absolute; background:#c0392b; }
+  body.waehlen #fadenkreuz::before { left:50%; top:-14px; bottom:-14px; width:2px; margin-left:-1px; }
+  body.waehlen #fadenkreuz::after { top:50%; left:-14px; right:-14px; height:2px; margin-top:-1px; }
+  body.waehlen #waehlenLeiste { display:block; position:absolute; z-index:1500; left:0; right:0; bottom:0;
+                    padding:12px 16px calc(env(safe-area-inset-bottom) + 12px); background:rgba(47,74,42,.95); }
+  body.waehlen .fab, body.waehlen .legende { display:none; }
+  body.waehlen .leaflet-bottom.leaflet-left { margin-bottom:calc(env(safe-area-inset-bottom) + 130px); }
   .menu a, .menu button { display:block; width:100%; text-align:left; background:#fff; border:0; border-radius:10px; padding:14px; margin-bottom:8px; font-size:16px; color:var(--text); text-decoration:none; }
 </style>
 </head>
@@ -89,12 +105,26 @@
 <button class="fab aufgaben" id="btnAufgaben">Aufgaben<span class="zahl" id="aufgabenZahl">0</span></button>
 <div class="toast" id="toast"></div>
 
+<!-- Position auf der Karte wählen -->
+<div id="fadenkreuz" aria-hidden="true"></div>
+<div id="waehlenLeiste">
+  <div class="meta" style="color:#fff;margin-bottom:8px">Karte verschieben oder antippen, bis das Fadenkreuz auf dem Baum sitzt.</div>
+  <div style="display:flex;gap:10px">
+    <button class="knopf sekundaer" id="btnWaehlenAbbrechen">Abbrechen</button>
+    <button class="knopf primaer" id="btnHierSetzen">Hier setzen</button>
+  </div>
+</div>
+
 <!-- Erfassung -->
 <section class="seite" id="seiteMelden">
   <h2>Neuer Käferbaum</h2>
   <label class="feld">Position</label>
   <div class="gps" id="gpsInfo">Suche GPS …</div>
-  <div class="meta" style="margin-top:6px">Unter Kronendach ein paar Sekunden stehen bleiben – die beste Messung wird übernommen.</div>
+  <div class="fotoknoepfe" style="margin-top:8px">
+    <button type="button" class="knopf sekundaer klein" id="btnKarteWaehlen">🗺 Auf der Karte wählen</button>
+    <button type="button" class="knopf sekundaer klein" id="btnGps" hidden>📍 Doch meinen Standort</button>
+  </div>
+  <div class="meta" style="margin-top:6px">Am Baum: ein paar Sekunden stehen bleiben, die beste GPS-Messung wird übernommen. Nicht vor Ort: „Auf der Karte wählen“ und den Baum im Luftbild antippen.</div>
 
   <label class="feld">Befallsmerkmal</label>
   <div class="chips" id="merkmale">
@@ -105,8 +135,7 @@
   </div>
 
   <label class="feld">Foto</label>
-  <input type="file" id="foto" accept="image/*" capture="environment">
-  <div class="fotos" id="fotoVorschau"></div>
+  <div id="fotoFeld"></div>
 
   <label class="feld">Anzahl Bäume (Nest)</label>
   <input type="number" id="anzahl" min="1" value="1" inputmode="numeric">
