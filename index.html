@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Käferbaum-Melder</title>
+<title>Baum-Melder</title>
 <meta name="theme-color" content="#2f4a2a">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Käferbaum">
+<meta name="apple-mobile-web-app-title" content="Baum-Melder">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
@@ -70,6 +70,7 @@
   .filter button.an { border-color:var(--gruen); background:#e3ecdf; font-weight:600; }
   select { width:100%; font-size:17px; padding:10px; border-radius:8px; border:1px solid #c9c5bb; background:#fff; }
   .hinweis { background:#fff4e0; border-radius:8px; padding:10px 12px; font-size:14px; margin-top:10px; }
+  .chips.gross label { flex:1; text-align:center; padding:14px; font-size:17px; }
   .fotoknoepfe { display:flex; gap:8px; flex-wrap:wrap; }
   .fotoknoepfe .knopf { cursor:pointer; }
   .fotobox { position:relative; display:inline-block; }
@@ -93,7 +94,7 @@
 <div id="map"></div>
 
 <div class="bar">
-  <span class="titel">🪲 Käferbaum</span>
+  <span class="titel">🌲 Baum-Melder</span>
   <span id="netz" class="pill">…</span>
   <span id="warte" class="pill" hidden></span>
   <button id="btnSync" title="Synchronisieren">⟳</button>
@@ -101,7 +102,7 @@
 </div>
 
 <div class="legende" id="legende"></div>
-<button class="fab" id="btnMelden">Käferbaum melden</button>
+<button class="fab" id="btnMelden">Baum melden</button>
 <button class="fab aufgaben" id="btnAufgaben">Aufgaben<span class="zahl" id="aufgabenZahl">0</span></button>
 <div class="toast" id="toast"></div>
 
@@ -117,7 +118,7 @@
 
 <!-- Erfassung -->
 <section class="seite" id="seiteMelden">
-  <h2>Neuer Käferbaum</h2>
+  <h2>Baum melden</h2>
   <label class="feld">Position</label>
   <div class="gps" id="gpsInfo">Suche GPS …</div>
   <div class="fotoknoepfe" style="margin-top:8px">
@@ -126,22 +127,58 @@
   </div>
   <div class="meta" style="margin-top:6px">Am Baum: ein paar Sekunden stehen bleiben, die beste GPS-Messung wird übernommen. Nicht vor Ort: „Auf der Karte wählen“ und den Baum im Luftbild antippen.</div>
 
-  <label class="feld">Befallsmerkmal</label>
-  <div class="chips" id="merkmale">
-    <label><input type="checkbox" value="Bohrmehl">Bohrmehl</label>
-    <label><input type="checkbox" value="Harzfluss">Harzfluss</label>
-    <label><input type="checkbox" value="Kronenverfärbung">Kronenverfärbung</label>
-    <label><input type="checkbox" value="Rinde ab">Rinde ab</label>
+  <label class="feld">1. Einzelbaum oder Gruppe?</label>
+  <div class="chips gross" id="umfang">
+    <label><input type="radio" name="umfang" value="Einzelbaum">🌲 Einzelbaum</label>
+    <label><input type="radio" name="umfang" value="Gruppe">🌲🌲 Gruppe</label>
   </div>
 
-  <label class="feld">Foto</label>
-  <div id="fotoFeld"></div>
+  <div id="schritt2" hidden>
+    <div id="anzahlBox" hidden>
+      <label class="feld">Anzahl Bäume in der Gruppe</label>
+      <input type="number" id="anzahl" min="2" value="2" inputmode="numeric">
+    </div>
 
-  <label class="feld">Anzahl Bäume (Nest)</label>
-  <input type="number" id="anzahl" min="1" value="1" inputmode="numeric">
+    <label class="feld">2. Was ist es?</label>
+    <div class="chips" id="art">
+      <label><input type="radio" name="art" value="Standard-Fällung">Standard-Fällung</label>
+      <label><input type="radio" name="art" value="Wipfelabriss">Wipfelabriss</label>
+      <label><input type="radio" name="art" value="Hänger">Hänger</label>
+      <label><input type="radio" name="art" value="Zwiesel">Zwiesel</label>
+      <label><input type="radio" name="art" value="Käferbaum">🪲 Käferbaum</label>
+    </div>
 
-  <label class="feld">Notiz (optional)</label>
-  <textarea id="notiz" placeholder="z. B. Abt. 3, Hangkante, 3 Fichten"></textarea>
+    <div id="kaeferBox" hidden>
+      <label class="feld">Befallsmerkmale</label>
+      <div class="chips" id="merkmale">
+        <label><input type="checkbox" value="Bohrmehl">Bohrmehl</label>
+        <label><input type="checkbox" value="Harzfluss">Harzfluss</label>
+        <label><input type="checkbox" value="Kronenverfärbung">Kronenverfärbung</label>
+        <label><input type="checkbox" value="Rinde ab">Rinde ab</label>
+      </div>
+    </div>
+  </div>
+
+  <div id="schritt3" hidden>
+    <label class="feld">3. Fällung</label>
+    <div class="chips" id="faellung">
+      <label><input type="radio" name="faellung" value="Hand">✋ Per Hand</label>
+      <label><input type="radio" name="faellung" value="Harvester">🚜 Harvester</label>
+      <label><input type="radio" name="faellung" value="offen" checked>Noch offen</label>
+    </div>
+
+    <div id="neuZuweisenBox" hidden>
+      <label class="feld">Zuweisen an (optional)</label>
+      <select id="neuZuweisen"></select>
+    </div>
+
+    <label class="feld">Fotos</label>
+    <div id="fotoFeld"></div>
+
+    <label class="feld">Notiz (optional)</label>
+    <textarea id="notiz" placeholder="z. B. Abt. 3, Hangkante, hängt in Buche"></textarea>
+  </div>
+  <div class="meta" id="speichernHinweis" style="margin-top:12px"></div>
 
   <div class="knopfleiste">
     <button class="knopf sekundaer" id="btnAbbrechen">Abbrechen</button>

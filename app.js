@@ -1,4 +1,5 @@
-/* Käferbaum-Melder Gut Haushof – App (PWA), Version 3 (Fotos aus Galerie/Kamera, Bäume auf der Karte setzen)
+/* Baum-Melder Gut Haushof – App (PWA), Version 4: allgemeiner Melder (Einzelbaum/Gruppe, Art, Hand/Harvester, Zuweisung beim Melden)
+   Version 3: Fotos aus Galerie/Kamera, Bäume auf der Karte setzen
    Basis: Version 2
    Rollen: admin (Besitzer) sieht alles und weist zu; arbeiter sieht seine zugewiesenen Bäume und hakt sie ab. */
 'use strict';
@@ -6,7 +7,7 @@
 /* ================= Einstellungen ================= */
 const CONFIG = {
   // URL der Apps-Script-Web-App (endet auf /exec) – nach der Bereitstellung hier eintragen:
-  API_URL: 'https://script.google.com/macros/s/AKfycbxJ6VvwO2Xpw2j1zW5PxoapElb72Go78LJfHPxVaZN3DLe8WC7FJBtaff97VDCxC-kAtg/exec',
+  API_URL: 'HIER_WEB_APP_URL_EINTRAGEN',
   // Startansicht der Karte (Raum Bogen) – nach dem ersten Öffnen merkt sich die App die letzte Ansicht.
   START: [48.91, 12.69],
   START_ZOOM: 14,
@@ -21,9 +22,12 @@ const STATUS = {
   gemeldet:   { label: 'Gemeldet',           farbe: '#c0392b', aufgabe: 'Markieren' },
   markiert:   { label: 'Markiert',           farbe: '#e67e22', aufgabe: 'Fällen' },
   gefaellt:   { label: 'Gefällt',            farbe: '#c9a400', aufgabe: 'Abfahren/entrinden' },
-  abgefahren: { label: 'Abgefahren/entrindet', farbe: '#2e8b3e', aufgabe: 'Erledigt' },
+  abgefahren: { label: 'Aufgearbeitet/abgefahren', farbe: '#2e8b3e', aufgabe: 'Erledigt' },
   verworfen:  { label: 'Kein Befall',        farbe: '#7f8c8d', aufgabe: 'Erledigt' },
 };
+const ARTEN = ['Standard-Fällung', 'Wipfelabriss', 'Hänger', 'Zwiesel', 'Käferbaum'];
+const FAELLUNG = { offen: 'Fällung offen', Hand: '✋ Per Hand', Harvester: '🚜 Harvester' };
+const artText = m => (m.umfang === 'Gruppe' || m.anzahl > 1 ? 'Gruppe ' + (m.anzahl || '') + ' × ' : '') + (m.art || 'Käferbaum');
 const WORKFLOW = ['zu_pruefen', 'gemeldet', 'markiert', 'gefaellt', 'abgefahren'];
 const ERLEDIGT = ['abgefahren', 'verworfen'];
 
@@ -107,17 +111,29 @@ class NetzFehler extends Error { }
 
 async function api(action, data) {
   if (!CONFIG.API_URL.startsWith('https://')) throw new Error('API_URL in app.js nicht eingetragen');
-  let res;
+  let res, text;
+  // Zeitlimit: ohne Limit bleibt eine Anfrage, die iOS beim Pausieren der App abwürgt, für immer hängen
+  // und blockiert jeden weiteren Sync. 40 s plus 25 s pro Foto, höchstens 4 Minuten.
+  const fotos = (data && data.fotos && data.fotos.length) || 0;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), Math.min(240000, 40000 + fotos * 25000));
   try {
     // text/plain = "einfache" Anfrage, damit Apps Script ohne CORS-Preflight antwortet.
     res = await fetch(CONFIG.API_URL, {
-      method: 'POST', redirect: 'follow',
+      method: 'POST', redirect: 'follow', signal: ctrl.signal,
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action, t: token(), data }),
     });
-  } catch (e) { throw new NetzFehler('offline'); }
+    text = await res.text();
+  } catch (e) {
+    throw new NetzFehler(e.name === 'AbortError' ? 'Zeitüberschreitung' : 'offline');
+  } finally { clearTimeout(timer); }
   let j;
-  try { j = await res.json(); } catch (e) { throw new NetzFehler('Antwort unlesbar'); }
+  try { j = JSON.parse(text); } catch (e) {
+    // Antwort ist keine JSON (z. B. Google-Anmeldeseite): fast immer ein Problem mit der Bereitstellung
+    ls.set('letzterFehler', 'Backend antwortet nicht mit Daten (HTTP ' + res.status + '). Bereitstellung prüfen: Zugriff „Jeder“, neue Version ausgerollt?');
+    throw new NetzFehler('Antwort unlesbar');
+  }
   if (!j.ok) throw new Error(j.error || 'Serverfehler');
   return j;
 }
@@ -125,14 +141,19 @@ async function api(action, data) {
 /* ================= Synchronisation ================= */
 let syncLaeuft = false;
 
+let syncStart = 0;
 async function sync(manuell) {
-  if (syncLaeuft) return;
-  syncLaeuft = true;
+  // Sicherheitsnetz: ein Sync, der länger als 10 Minuten "läuft", gilt als hängengeblieben
+  if (syncLaeuft && Date.now() - syncStart < 600000) return;
+  syncLaeuft = true; syncStart = Date.now();
   setNetz('sync');
   let fehler = 0;
   try {
     const ops = await idb.all('outbox');
+    let nr = 0;
     for (const op of ops) {
+      // Auch früher abgelehnte Einträge erneut versuchen – z. B. klappt es nach einem Backend-Update
+      $('netz').textContent = 'sync ' + (++nr) + '/' + ops.length;
       try {
         await api(op.action, op.data);
         await idb.del('outbox', op.opKey);
@@ -148,11 +169,14 @@ async function sync(manuell) {
     await mergeServer(j.items);
     setNetz(true);
     ls.set('letzterSync', new Date().toISOString());
+    ls.set('letzterFehler', '');
     if (fehler) toast(fehler + ' Eintrag/Einträge vom Server abgelehnt – siehe Menü', 4000);
     else if (manuell) toast('Synchronisiert');
   } catch (e) {
     setNetz(false);
+    if (e instanceof NetzFehler && e.message !== 'Antwort unlesbar') ls.set('letzterFehler', 'Letzter Versuch: ' + e.message + ' (' + fmtDatum(new Date().toISOString()) + ')');
     if (!(e instanceof NetzFehler)) toast('Sync: ' + e.message, 4000);
+    else if (e.message === 'Antwort unlesbar') toast(ls.get('letzterFehler'), 6000);
     else if (manuell) toast('Kein Netz – Daten bleiben sicher am Handy');
   } finally {
     syncLaeuft = false;
@@ -174,6 +198,7 @@ async function mergeServer(items) {
     if (op.action === 'status' && map[id]) applyStatus(map[id], op.data);
     if (op.action === 'assign' && map[id]) applyAssign(map[id], op.data);
     if (op.action === 'fotos' && map[id]) applyFotos(map[id], op.data);
+    if (op.action === 'update' && map[id]) applyUpdate(map[id], op.data);
   }
   await idb.replaceAll('meldungen', Object.values(map));
 }
@@ -190,6 +215,16 @@ function applyFotos(m, d) {
   m.verlauf = m.verlauf || [];
   if (!m.verlauf.some(v => v.opId === d.opId))
     m.verlauf.push({ opId: d.opId, status: 'foto', datum: d.datum, von: meinName(), notiz: d.notiz, fotoLokal: d.fotos });
+  m.pending = true;
+}
+
+function applyUpdate(m, d) {
+  const txt = [];
+  if (d.art !== undefined) { m.art = d.art; txt.push('Art: ' + d.art); if (d.art !== 'Käferbaum') m.merkmale = []; }
+  if (d.faellung !== undefined) { m.faellung = d.faellung; txt.push('Fällung: ' + d.faellung); }
+  m.verlauf = m.verlauf || [];
+  if (!m.verlauf.some(v => v.opId === d.opId))
+    m.verlauf.push({ opId: d.opId, status: 'geaendert', datum: d.datum, von: meinName(), notiz: txt.join(' · ') });
   m.pending = true;
 }
 
@@ -348,23 +383,51 @@ function erfassungStarten(kartenPos) {
       const a = Math.round(this.beste.coords.accuracy);
       const kl = a <= 10 ? 'gut' : a <= 25 ? 'mittel' : 'schlecht';
       $('gpsInfo').innerHTML = `📍 Mein Standort · Genauigkeit <b class="${kl}">± ${a} m</b><br><span class="meta">${this.beste.coords.latitude.toFixed(6)}, ${this.beste.coords.longitude.toFixed(6)}</span>`;
-      $('btnSpeichern').disabled = false;
+      pruefeSpeicherbar();
     },
     setzeManuell(ll) {
       this.manuell = ll;
       $('gpsInfo').innerHTML = `🗺 Auf der Karte gesetzt<br><span class="meta">${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)}</span>`;
-      $('btnSpeichern').disabled = false;
+      pruefeSpeicherbar();
       $('btnGps').hidden = false;
     },
   };
-  document.querySelectorAll('#merkmale input').forEach(i => i.checked = false);
-  $('anzahl').value = 1; $('notiz').value = '';
-  $('btnSpeichern').disabled = true; $('btnGps').hidden = true;
+  document.querySelectorAll('#merkmale input, #umfang input, #art input').forEach(i => i.checked = false);
+  document.querySelector('#faellung input[value=offen]').checked = true;
+  $('anzahl').value = 2; $('notiz').value = '';
+  // Zuweisung beim Melden nur für Besitzer
+  const arbeiter = JSON.parse(ls.get('arbeiter') || '[]');
+  $('neuZuweisenBox').hidden = !istAdmin() || !arbeiter.length;
+  $('neuZuweisen').innerHTML = '<option value="">– niemand –</option>' + arbeiter.map(n => `<option>${esc(n)}</option>`).join('');
+  schritteAnzeigen();
+  $('btnGps').hidden = true;
   $('gpsInfo').textContent = 'Suche GPS … (oder Position auf der Karte wählen)';
   if (kartenPos) erfassung.setzeManuell(kartenPos);
   else if (letztePos && Date.now() - letztePos.timestamp < 15000) erfassung.neuePos(letztePos);
   oeffneSeite('seiteMelden');
 }
+
+const gewaehlt = name => (document.querySelector(`input[name=${name}]:checked`) || {}).value || '';
+
+// Schritte nacheinander freischalten: erst Einzelbaum/Gruppe, dann Art, bei Käferbaum die Merkmale, dann Fällung & Rest
+function schritteAnzeigen() {
+  const umfang = gewaehlt('umfang'), art = gewaehlt('art');
+  $('schritt2').hidden = !umfang;
+  $('anzahlBox').hidden = umfang !== 'Gruppe';
+  $('kaeferBox').hidden = art !== 'Käferbaum';
+  $('schritt3').hidden = !(umfang && art);
+  pruefeSpeicherbar();
+}
+function pruefeSpeicherbar() {
+  const e = erfassung;
+  const fehlt = [];
+  if (!e || (!e.beste && !e.manuell)) fehlt.push('Position');
+  if (!gewaehlt('umfang')) fehlt.push('Einzelbaum/Gruppe');
+  else if (!gewaehlt('art')) fehlt.push('Art');
+  $('btnSpeichern').disabled = fehlt.length > 0;
+  $('speichernHinweis').textContent = fehlt.length ? 'Noch auswählen: ' + fehlt.join(', ') : '';
+}
+document.querySelectorAll('#umfang input, #art input').forEach(i => i.addEventListener('change', schritteAnzeigen));
 
 $('btnMelden').onclick = () => erfassungStarten(null);
 $('btnAbbrechen').onclick = () => { erfassung = null; schliesseSeiten(); };
@@ -373,7 +436,7 @@ $('btnAbbrechen').onclick = () => { erfassung = null; schliesseSeiten(); };
 $('btnGps').onclick = () => {
   if (!erfassung) return;
   erfassung.manuell = null; erfassung.beste = null; $('btnGps').hidden = true;
-  $('btnSpeichern').disabled = true; $('gpsInfo').textContent = 'Suche GPS …';
+  $('gpsInfo').textContent = 'Suche GPS …'; pruefeSpeicherbar();
   if (letztePos) erfassung.neuePos(letztePos);
 };
 
@@ -405,8 +468,12 @@ map.on('contextmenu', e => {
 $('btnSpeichern').onclick = async () => {
   const e = erfassung;
   if (!e || (!e.beste && !e.manuell)) return;
-  const merkmale = [...document.querySelectorAll('#merkmale input:checked')].map(i => i.value);
-  if (!merkmale.length && !confirm('Kein Befallsmerkmal gewählt – trotzdem speichern?')) return;
+  const umfang = gewaehlt('umfang'), art = gewaehlt('art'), faellung = gewaehlt('faellung') || 'offen';
+  if (!umfang || !art) return;
+  const merkmale = art === 'Käferbaum' ? [...document.querySelectorAll('#merkmale input:checked')].map(i => i.value) : [];
+  if (art === 'Käferbaum' && !merkmale.length && !confirm('Kein Befallsmerkmal gewählt – trotzdem speichern?')) return;
+  const anzahl = umfang === 'Gruppe' ? Math.max(2, parseInt($('anzahl').value, 10) || 2) : 1;
+  const zugewiesen = istAdmin() ? $('neuZuweisen').value : '';
   const jetzt = new Date().toISOString();
   const lat = e.manuell ? e.manuell.lat : e.beste.coords.latitude;
   const lon = e.manuell ? e.manuell.lng : e.beste.coords.longitude;
@@ -414,15 +481,19 @@ $('btnSpeichern').onclick = async () => {
   const quelle = e.manuell ? 'Karte' : 'Handy';
   const data = {
     id: uuid(), erstellt: jetzt, lat, lon, genauigkeit, quelle,
-    merkmale, anzahl: Math.max(1, parseInt($('anzahl').value, 10) || 1), notiz: $('notiz').value.trim(),
+    umfang, art, faellung, zugewiesen,
+    merkmale, anzahl, notiz: $('notiz').value.trim(),
     fotos: e.fotos.slice(),
   };
   await idb.put('outbox', { opKey: opKey(), action: 'create', data });
   await idb.put('meldungen', {
     id: data.id, erstellt: jetzt, von: meinName(), lat, lon,
     genauigkeit: genauigkeit == null ? '' : Math.round(genauigkeit), merkmale, anzahl: data.anzahl, notiz: data.notiz,
-    fotoIds: [], fotoLokal: data.fotos, quelle, status: 'gemeldet', statusDatum: jetzt, zugewiesen: '',
-    verlauf: [{ status: 'gemeldet', datum: jetzt, von: meinName() }], pending: true,
+    fotoIds: [], fotoLokal: data.fotos, quelle, status: 'gemeldet', statusDatum: jetzt,
+    umfang, art, faellung, zugewiesen, zugewiesenAm: zugewiesen ? jetzt : '',
+    verlauf: [{ status: 'gemeldet', datum: jetzt, von: meinName() }]
+      .concat(zugewiesen ? [{ status: 'zugewiesen', datum: jetzt, von: meinName(), notiz: zugewiesen }] : []),
+    pending: true,
   });
   erfassung = null;
   schliesseSeiten();
@@ -449,8 +520,9 @@ function entfernungText(m, kurz) {
 
 function verlaufZeile(v) {
   const was = v.status === 'zugewiesen' ? `Zugewiesen an ${esc(v.notiz)}`
-    : v.status === 'foto' ? 'Fotos hinzugefügt' : esc((STATUS[v.status] || {}).label || v.status);
-  const notiz = v.status !== 'zugewiesen' && v.notiz ? ` – „${esc(v.notiz)}“` : '';
+    : v.status === 'foto' ? 'Fotos hinzugefügt'
+    : v.status === 'geaendert' ? `Geändert: ${esc(v.notiz)}` : esc((STATUS[v.status] || {}).label || v.status);
+  const notiz = v.status !== 'zugewiesen' && v.status !== 'geaendert' && v.notiz ? ` – „${esc(v.notiz)}“` : '';
   const fotos = (v.fotoLokal && v.fotoLokal.length ? v.fotoLokal : (v.fotoIds || []).map(thumb));
   return `<li>${fmtDatum(v.datum)} · ${was} · ${esc(v.von)}${notiz}`
     + (fotos.length ? `<div class="fotos">${fotos.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" loading="lazy"></a>`).join('')}</div>` : '')
@@ -475,12 +547,13 @@ async function detail(id) {
   }
 
   $('detailInhalt').innerHTML = `
-    <h2>${m.anzahl > 1 ? 'Käfernest · ' + m.anzahl + ' Bäume' : 'Käferbaum'}</h2>
+    <h2>${esc(artText(m))}</h2>
     <span class="badge" style="background:${s.farbe}">${s.label}</span>
     ${m.pending ? '<span class="meta"> · noch nicht synchronisiert</span>' : ''}
     <p class="meta">${esc(entfernungText(m))}</p>
     ${m.zugewiesen ? `<p><b>Zugewiesen an:</b> ${esc(m.zugewiesen)}${m.zugewiesenAm ? ' <span class="meta">seit ' + fmtDatum(m.zugewiesenAm) + '</span>' : ''}</p>` : ''}
-    <p><b>Merkmale:</b> ${esc((m.merkmale || []).join(', ') || '–')}</p>
+    <p><b>Fällung:</b> ${esc(FAELLUNG[m.faellung] || FAELLUNG.offen)}</p>
+    ${m.art === 'Käferbaum' || !m.art ? `<p><b>Befallsmerkmale:</b> ${esc((m.merkmale || []).join(', ') || '–')}</p>` : ''}
     ${m.notiz ? `<p><b>Notiz:</b> ${esc(m.notiz)}</p>` : ''}
     <p class="meta">Gemeldet ${fmtDatum(m.erstellt)} von ${esc(m.von)} · ${m.quelle === 'Karte' ? 'auf der Karte gesetzt' : 'Quelle ' + esc(m.quelle || 'Handy')}${m.genauigkeit ? ' · GPS ± ' + esc(m.genauigkeit) + ' m' : ''}</p>
     <div class="fotos">${fotos.map(u => `<a href="${esc(u)}" target="_blank"><img src="${esc(u)}" loading="lazy"></a>`).join('')}</div>
@@ -492,7 +565,11 @@ async function detail(id) {
         <option value="">– niemand –</option>
         ${arbeiter.map(n => `<option ${n === m.zugewiesen ? 'selected' : ''}>${esc(n)}</option>`).join('')}
       </select>
-      ${arbeiter.length ? '' : '<div class="meta" style="margin-top:6px">Noch keine Arbeiter angelegt (im Sheet: Menü Käferbaum → Neuer Arbeiter-Link).</div>'}` : ''}
+      ${arbeiter.length ? '' : '<div class="meta" style="margin-top:6px">Noch keine Arbeiter angelegt (im Sheet: Menü Baum-Melder → Neuer Arbeiter-Link).</div>'}
+      <label class="feld">Fällung</label>
+      <select id="aendFaellung">${Object.entries(FAELLUNG).map(([k, l]) => `<option value="${k}" ${k === (m.faellung || 'offen') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <label class="feld">Art</label>
+      <select id="aendArt">${ARTEN.map(a => `<option ${a === (m.art || 'Käferbaum') ? 'selected' : ''}>${a}</option>`).join('')}</select>` : ''}
 
     ${erlaubt.length ? `
       <label class="feld">${istAdmin() ? 'Status ändern' : 'Erledigt melden'}</label>
@@ -520,7 +597,11 @@ async function detail(id) {
     $('detailInhalt').querySelectorAll('[data-status]').forEach(b => b.onclick = () =>
       statusSetzen(m.id, b.dataset.status, $('rueckNotiz').value.trim(), rueckFotos));
   }
-  if (istAdmin()) $('zuweisen').onchange = e => zuweisen(m.id, e.target.value);
+  if (istAdmin()) {
+    $('zuweisen').onchange = e => zuweisen(m.id, e.target.value);
+    $('aendFaellung').onchange = e => aendern(m.id, { faellung: e.target.value });
+    $('aendArt').onchange = e => aendern(m.id, { art: e.target.value });
+  }
   if (darfFotos(m)) {
     const zusatz = fotoSammler($('zusatzFotoFeld'));
     // Speichern-Knopf erst aktiv, wenn Fotos gewählt sind
@@ -559,6 +640,19 @@ async function fotosHinzufuegen(id, fotos, notiz) {
   sync();
 }
 
+async function aendern(id, felder) {
+  const m = await idb.get('meldungen', id);
+  if (!m) return;
+  const data = Object.assign({ opId: uuid(), id, datum: new Date().toISOString() }, felder);
+  await idb.put('outbox', { opKey: opKey(), action: 'update', data });
+  applyUpdate(m, data);
+  await idb.put('meldungen', m);
+  toast('Geändert ✔');
+  await zeichnen();
+  detail(id);
+  sync();
+}
+
 async function zuweisen(id, an) {
   const m = await idb.get('meldungen', id);
   if (!m) return;
@@ -586,15 +680,18 @@ async function aufgabenListe() {
   let liste;
   if (istAdmin()) {
     const arbeiter = JSON.parse(ls.get('arbeiter') || '[]');
-    const filter = [['offen', 'Alle offenen'], ['ohne', 'Ohne Zuweisung'], ...arbeiter.map(n => ['a:' + n, n])];
+    const filter = [['offen', 'Alle offenen'], ['ohne', 'Ohne Zuweisung'], ['f:Harvester', '🚜 Harvester'], ['f:Hand', '✋ Hand'],
+      ['k:Käferbaum', '🪲 Käfer'], ...arbeiter.map(n => ['a:' + n, n])];
     if (!filter.some(f => f[0] === aufgabenFilter)) aufgabenFilter = 'offen';
     $('aufgabenFilter').innerHTML = filter.map(([k, l]) => `<button data-f="${esc(k)}" class="${k === aufgabenFilter ? 'an' : ''}">${esc(l)}</button>`).join('');
     $('aufgabenFilter').querySelectorAll('button').forEach(b => b.onclick = () => { aufgabenFilter = b.dataset.f; ls.set('aufgabenFilter', aufgabenFilter); aufgabenListe(); });
     const offen = alle.filter(m => !ERLEDIGT.includes(m.status));
     liste = aufgabenFilter === 'ohne' ? offen.filter(m => !m.zugewiesen)
       : aufgabenFilter.startsWith('a:') ? offen.filter(m => m.zugewiesen === aufgabenFilter.slice(2))
+      : aufgabenFilter.startsWith('f:') ? offen.filter(m => (m.faellung || 'offen') === aufgabenFilter.slice(2))
+      : aufgabenFilter.startsWith('k:') ? offen.filter(m => (m.art || 'Käferbaum') === aufgabenFilter.slice(2))
       : offen;
-    $('aufgabenTitel').textContent = 'Offene Käferbäume';
+    $('aufgabenTitel').textContent = 'Offene Bäume';
   } else {
     $('aufgabenFilter').innerHTML = '';
     liste = alle.filter(istMeineAufgabe);
@@ -614,7 +711,8 @@ async function aufgabenListe() {
       + liste.map(m => {
         const s = STATUS[m.status] || STATUS.gemeldet;
         const t = tageSeit(m.statusDatum);
-        const unter = [m.anzahl > 1 ? m.anzahl + ' Bäume' : null, m.notiz ? esc(m.notiz) : null,
+        const unter = [esc(artText(m)), m.faellung && m.faellung !== 'offen' ? esc(FAELLUNG[m.faellung]) : null,
+          m.notiz ? esc(m.notiz) : null,
           istAdmin() ? (m.zugewiesen ? '→ ' + esc(m.zugewiesen) : 'nicht zugewiesen') : null,
           t ? `seit ${t} Tag${t === 1 ? '' : 'en'}` : 'heute'].filter(Boolean).join(' · ');
         return `<div class="aufgabe" data-id="${esc(m.id)}">
@@ -678,6 +776,7 @@ $('btnMenu').onclick = async () => {
   $('menuInfo').innerHTML = `Angemeldet als <b>${esc(ls.get('name') || '?')}</b> (${istAdmin() ? 'Besitzer' : 'Arbeiter'})<br>`
     + `Letzter Sync: ${fmtDatum(ls.get('letzterSync')) || 'noch nie'}<br>`
     + `Ausstehend: ${ops.length}`
+    + (ls.get('letzterFehler') ? `<br><span style="color:#a35a00">${esc(ls.get('letzterFehler'))}</span>` : '')
     + (fehl.length ? `<br><span style="color:#c0392b">Abgelehnt: ${fehl.map(o => esc(o.fehler)).join('; ')}</span>` : '');
   oeffneSeite('seiteMenu');
 };
