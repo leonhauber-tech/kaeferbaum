@@ -1,4 +1,5 @@
-/* Baum-Melder Gut Haushof – App (PWA), Version 4: allgemeiner Melder (Einzelbaum/Gruppe, Art, Hand/Harvester, Zuweisung beim Melden)
+/* Baum-Melder Gut Haushof – App (PWA), Version 4.2: Kompass-Führung zum Baum
+   Version 4: allgemeiner Melder (Einzelbaum/Gruppe, Art, Hand/Harvester, Zuweisung beim Melden)
    Version 3: Fotos aus Galerie/Kamera, Bäume auf der Karte setzen
    Basis: Version 2
    Rollen: admin (Besitzer) sieht alles und weist zu; arbeiter sieht seine zugewiesenen Bäume und hakt sie ab. */
@@ -7,7 +8,7 @@
 /* ================= Einstellungen ================= */
 const CONFIG = {
   // URL der Apps-Script-Web-App (endet auf /exec) – nach der Bereitstellung hier eintragen:
-  API_URL: 'https://script.google.com/macros/s/AKfycbzMrzMEuTMDjE5W_DO64ZGtJTKRkOeEOPu9V98FgveULOTvDwNJwwZB6zbppaxidy_hyw/exec',
+  API_URL: 'HIER_WEB_APP_URL_EINTRAGEN',
   // Startansicht der Karte (Raum Bogen) – nach dem ersten Öffnen merkt sich die App die letzte Ansicht.
   START: [48.91, 12.69],
   START_ZOOM: 14,
@@ -316,13 +317,14 @@ if ('geolocation' in navigator) {
     posKreis.setLatLng(ll).setRadius(p.coords.accuracy).addTo(map);
     if (ersteZentrierung) { map.setView(ll, 17); ersteZentrierung = false; }
     if (erfassung) erfassung.neuePos(p);
+    if (fuehrung) fuehrungZeichnen();
   }, err => { if (erfassung) $('gpsInfo').textContent = 'GPS-Fehler: ' + err.message; },
   { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
 }
 
 /* ================= Seiten ================= */
-function oeffneSeite(id) { document.querySelectorAll('.seite').forEach(s => s.classList.toggle('offen', s.id === id)); }
-function schliesseSeiten() { document.querySelectorAll('.seite').forEach(s => s.classList.remove('offen')); }
+function oeffneSeite(id) { if (id !== 'seiteFuehren' && typeof fuehrung !== 'undefined' && fuehrung) fuehrungEnde(); document.querySelectorAll('.seite').forEach(s => s.classList.toggle('offen', s.id === id)); }
+function schliesseSeiten() { if (typeof fuehrung !== 'undefined' && fuehrung) fuehrungEnde(); document.querySelectorAll('.seite').forEach(s => s.classList.remove('offen')); }
 
 /* ================= Fotos ================= */
 function verkleinern(file, max, q) {
@@ -509,7 +511,7 @@ function entfernungM(m) {
   const la1 = letztePos.coords.latitude * r, la2 = m.lat * r, dla = la2 - la1, dlo = (m.lon - letztePos.coords.longitude) * r;
   const d = 2 * R * Math.asin(Math.sqrt(Math.sin(dla / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dlo / 2) ** 2));
   const b = (Math.atan2(Math.sin(dlo) * Math.cos(la2), Math.cos(la1) * Math.sin(la2) - Math.sin(la1) * Math.cos(la2) * Math.cos(dlo)) / r + 360) % 360;
-  return { d, richt: ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'][Math.round(b / 45) % 8] };
+  return { d, b, richt: ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'][Math.round(b / 45) % 8] };
 }
 function entfernungText(m, kurz) {
   const e = entfernungM(m);
@@ -589,9 +591,11 @@ async function detail(id) {
 
     <label class="feld">Verlauf</label>
     <ul class="verlauf">${(m.verlauf || []).map(verlaufZeile).join('')}</ul>
+    <button class="knopf primaer" id="btnFuehren" style="width:100%;margin-top:14px">🧭 Zum Baum führen</button>
     <p><a href="https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lon}" target="_blank">In Google Maps öffnen</a>
     · <span class="meta">${m.lat.toFixed(6)}, ${m.lon.toFixed(6)}</span></p>`;
 
+  $('btnFuehren').onclick = () => fuehrungStarten(m);
   if (erlaubt.length) {
     const rueckFotos = fotoSammler($('rueckFotoFeld'));
     $('detailInhalt').querySelectorAll('[data-status]').forEach(b => b.onclick = () =>
@@ -667,6 +671,112 @@ async function zuweisen(id, an) {
 }
 
 $('btnDetailZu').onclick = schliesseSeiten;
+
+/* ================= Kompass-Führung zum Baum ================= */
+let fuehrung = null;          // { m } – der Baum, zu dem geführt wird
+let kompass = null;           // aktuelle Blickrichtung des Handys in Grad (0 = Nord), geglättet
+let kompassQuelle = '';       // 'ios' | 'absolut' | ''
+const RICHT = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'];
+const richtung = g => RICHT[Math.round(((g % 360) + 360) % 360 / 45) % 8];
+const winkelText = g => `${richtung(g)} ${Math.round(((g % 360) + 360) % 360) % 360}°`;
+
+function kompassWert(roh) {
+  // Bildschirmdrehung berücksichtigen (Querformat)
+  const dreh = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  const h = ((roh + dreh) % 360 + 360) % 360;
+  if (kompass == null) { kompass = h; return; }
+  // Glätten über den kürzesten Winkel (sonst springt es bei 359° → 0°)
+  const diff = ((h - kompass + 540) % 360) - 180;
+  kompass = (kompass + diff * 0.25 + 360) % 360;
+}
+function onOrientIOS(e) {
+  if (e.webkitCompassHeading == null) return;
+  kompassQuelle = 'ios'; kompassWert(e.webkitCompassHeading);
+  if (fuehrung) fuehrungZeichnen();
+}
+function onOrientAbs(e) {
+  if (kompassQuelle === 'ios' || e.alpha == null) return;
+  if (e.type === 'deviceorientation' && !e.absolute) return; // relativ = kein echter Kompass
+  kompassQuelle = 'absolut'; kompassWert(360 - e.alpha);
+  if (fuehrung) fuehrungZeichnen();
+}
+let kompassAn = false;
+function kompassEinschalten() {
+  if (kompassAn) return;
+  kompassAn = true;
+  window.addEventListener('deviceorientation', onOrientIOS, true);
+  if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrientAbs, true);
+  else window.addEventListener('deviceorientation', onOrientAbs, true);
+}
+async function kompassFreigeben() {
+  // iPhone (und manche Browser) verlangen eine Erlaubnis, die nur nach einem Antippen abgefragt werden darf.
+  // Wir hören in jedem Fall auf den Kompass – kommen keine Werte, bleibt der Knopf zum erneuten Freigeben sichtbar.
+  kompassEinschalten();
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try {
+      const r = await DeviceOrientationEvent.requestPermission();
+      // Hinweis nur, wenn danach wirklich keine Kompasswerte kommen
+      if (r !== 'granted') setTimeout(() => { if (fuehrung && kompass == null) toast('Kompass nicht freigegeben – Pfeil zeigt „oben = Norden“', 4500); }, 2000);
+    } catch (e) { }
+  }
+}
+
+function fuehrungStarten(m) {
+  fuehrung = { m };
+  $('fzTitel').textContent = 'Zum ' + artText(m);
+  const iosFrage = typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function';
+  if (!iosFrage) kompassEinschalten();
+  else kompassFreigeben(); // klappt direkt, da durch Antippen ausgelöst
+  // Bildschirm anlassen, solange geführt wird
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => fuehrung && (fuehrung.lock = l)).catch(() => {}); } catch (e) { }
+  oeffneSeite('seiteFuehren');
+  fuehrungZeichnen();
+}
+function fuehrungEnde() {
+  if (fuehrung && fuehrung.lock) try { fuehrung.lock.release(); } catch (e) { }
+  fuehrung = null;
+}
+$('btnKompassStart').onclick = kompassFreigeben;
+$('btnFuehrenZu').onclick = () => { const id = fuehrung && fuehrung.m.id; fuehrungEnde(); id ? detail(id) : schliesseSeiten(); };
+$('btnFuehrenDetail').onclick = () => { const id = fuehrung && fuehrung.m.id; fuehrungEnde(); if (id) detail(id); };
+
+function fuehrungZeichnen() {
+  if (!fuehrung) return;
+  const m = fuehrung.m;
+  const e = entfernungM(m);
+  if (!e) {
+    $('fzDist').textContent = '–'; $('fzGenau').textContent = 'GPS wird gesucht …';
+    return;
+  }
+  const genau = Math.round(letztePos.coords.accuracy);
+  $('fzDist').textContent = e.d < 1000 ? Math.round(e.d) + ' m' : (e.d / 1000).toFixed(2).replace('.', ',') + ' km';
+  $('fzGenau').textContent = `GPS ± ${genau} m` + (m.genauigkeit ? ` · Baum ± ${m.genauigkeit} m` : m.quelle === 'Karte' ? ' · Baum auf Karte gesetzt' : '');
+  $('fzZiel').textContent = winkelText(e.b);
+  const da = e.d <= Math.max(8, Math.min(genau, 25));
+  $('fzPfeil').classList.toggle('da', da);
+
+  // Knopf "Kompass freigeben" nur zeigen, solange keine Kompasswerte ankommen
+  $('btnKompassStart').hidden = kompass != null;
+  if (kompass != null) {
+    $('fzHandy').textContent = winkelText(kompass);
+    // Ring dreht so, dass N wirklich nach Norden zeigt; Pfeil zeigt zum Baum relativ zur Blickrichtung
+    $('fzRing').style.transform = `rotate(${-kompass}deg)`;
+    const rel = ((e.b - kompass + 540) % 360) - 180;
+    $('fzPfeil').style.transform = `rotate(${rel}deg)`;
+    $('fzHinweis').textContent = da ? '✔ Du bist am Baum (im GPS-Umkreis)'
+      : Math.abs(rel) <= 20 ? '⬆ Geradeaus'
+      : Math.abs(rel) >= 160 ? '↩ Umdrehen'
+      : rel > 0 ? `↻ Nach rechts drehen (${Math.round(rel)}°)` : `↺ Nach links drehen (${Math.round(-rel)}°)`;
+  } else {
+    // Ohne Kompass: Ring nach Norden oben, Pfeil zeigt absolute Richtung
+    $('fzHandy').textContent = 'kein Kompass';
+    $('fzRing').style.transform = 'rotate(0deg)';
+    $('fzPfeil').style.transform = `rotate(${e.b}deg)`;
+    $('fzHinweis').textContent = da ? '✔ Du bist am Baum (im GPS-Umkreis)' : 'Oben = Norden';
+  }
+}
+// Kompass-Werte kommen sehr oft – Anzeige ruhig halten
+setInterval(() => { if (fuehrung) fuehrungZeichnen(); }, 250);
 
 /* ================= Aufgabenliste ================= */
 let aufgabenFilter = ls.get('aufgabenFilter') || 'offen';

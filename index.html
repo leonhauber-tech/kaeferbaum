@@ -87,6 +87,28 @@
                     padding:12px 16px calc(env(safe-area-inset-bottom) + 12px); background:rgba(47,74,42,.95); }
   body.waehlen .fab, body.waehlen .legende { display:none; }
   body.waehlen .leaflet-bottom.leaflet-left { margin-bottom:calc(env(safe-area-inset-bottom) + 130px); }
+  #seiteFuehren { background:#1f2a1d; color:#fff; }
+  #seiteFuehren .meta { color:#b9c4b4; }
+  .fuehren { display:flex; flex-direction:column; align-items:center; text-align:center; gap:6px; }
+  .fz-titel { font-size:16px; color:#d7e2d2; }
+  .fz-dist { font-size:56px; font-weight:800; line-height:1.05; letter-spacing:-1px; }
+  .fz-sub { font-size:14px; color:#b9c4b4; }
+  .fz-rose { position:relative; width:min(78vw,300px); height:min(78vw,300px); margin:14px 0 6px; }
+  .fz-ring { position:absolute; inset:0; border-radius:50%; border:3px solid #4d6247; transition:transform .15s linear; }
+  .fz-ring span { position:absolute; font-weight:700; font-size:18px; color:#d7e2d2; }
+  .fz-ring .n { top:6px; left:50%; transform:translateX(-50%); color:#ff6b5b; }
+  .fz-ring .s { bottom:6px; left:50%; transform:translateX(-50%); }
+  .fz-ring .o { right:10px; top:50%; transform:translateY(-50%); }
+  .fz-ring .w { left:10px; top:50%; transform:translateY(-50%); }
+  .fz-pfeil { position:absolute; inset:16%; transition:transform .15s linear; }
+  .fz-pfeil svg { width:100%; height:100%; fill:#f2c94c; filter:drop-shadow(0 2px 6px rgba(0,0,0,.5)); }
+  .fz-pfeil.da svg { fill:#5fd068; }
+  .fz-oben { position:absolute; left:50%; top:-12px; margin-left:-8px; border:8px solid transparent; border-top-color:#fff; }
+  .fz-hinweis { min-height:24px; font-size:18px; font-weight:700; }
+  .fz-werte { display:flex; gap:10px; width:100%; }
+  .fz-werte div { flex:1; background:#2b3a28; border-radius:10px; padding:10px 6px; display:flex; flex-direction:column; gap:2px; }
+  .fz-werte b { font-size:20px; }
+  .fz-tipp { margin-top:8px; font-size:12px; }
   .menu a, .menu button { display:block; width:100%; text-align:left; background:#fff; border:0; border-radius:10px; padding:14px; margin-bottom:8px; font-size:16px; color:var(--text); text-decoration:none; }
 </style>
 </head>
@@ -201,6 +223,33 @@
 </section>
 
 <!-- Menü -->
+<!-- Kompass-Führung zum Baum -->
+<section class="seite" id="seiteFuehren">
+  <div class="fuehren">
+    <div class="fz-titel" id="fzTitel">Zum Baum</div>
+    <div class="fz-dist"><span id="fzDist">–</span></div>
+    <div class="fz-sub" id="fzGenau">GPS wird gesucht …</div>
+    <div class="fz-rose">
+      <div class="fz-ring" id="fzRing">
+        <span class="n">N</span><span class="o">O</span><span class="s">S</span><span class="w">W</span>
+      </div>
+      <div class="fz-pfeil" id="fzPfeil"><svg viewBox="0 0 100 100"><path d="M50 6 L78 80 L50 64 L22 80 Z"/></svg></div>
+      <div class="fz-oben"></div>
+    </div>
+    <div class="fz-hinweis" id="fzHinweis"></div>
+    <div class="fz-werte">
+      <div><span class="meta">Handy zeigt nach</span><b id="fzHandy">–</b></div>
+      <div><span class="meta">Baum liegt in Richtung</span><b id="fzZiel">–</b></div>
+    </div>
+    <button class="knopf sekundaer" id="btnKompassStart" hidden>🧭 Kompass freigeben</button>
+    <div class="meta fz-tipp">Handy flach vor dich halten. Zeigt der Pfeil nach oben, gehst du in die richtige Richtung. In der Nähe von Fahrzeugen, Zäunen oder Funkgeräten kann der Kompass abweichen – ggf. eine Acht in die Luft zeichnen.</div>
+  </div>
+  <div class="knopfleiste">
+    <button class="knopf sekundaer" id="btnFuehrenZu">Zurück</button>
+    <button class="knopf primaer" id="btnFuehrenDetail">Baum-Details</button>
+  </div>
+</section>
+
 <section class="seite menu" id="seiteMenu">
   <h2>Menü</h2>
   <button id="btnOffline">📥 Aktuellen Kartenausschnitt offline speichern</button>
